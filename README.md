@@ -6,16 +6,19 @@ MIMIC-IV*, under review at the International Journal of Intelligent
 Engineering and Systems (Paper No. 20267589).
 
 The study asks whether representing the timing of measurement explicitly
-improves the prediction, at 24 hours after admission to intensive care, of
-30-day mortality in adults with sepsis in MIMIC-IV. The prediction is made
-for the patients eligible at that landmark: of the 19,902 patients of an
+improves the prediction of 30-day mortality in adults with sepsis in MIMIC-IV
+from the first 24 clock hours of intensive care. The models are trained on
+the patients eligible at the end of hour 23: of the 19,902 patients of an
 earlier study, those who had met Sepsis-3 by then and were alive and still in
-intensive care. Every input is available at the landmark. Hourly values and
-observation masks are rebuilt together from time-stamped records, five input
-representations are compared with the partition, architecture, and
+intensive care. Every input comes from hours 0 to 23, and each prediction is
+issued 2 hours after the end of hour 23, once the laboratory results of those
+hours have been released; the predictions are evaluated in the eligible
+patients whose laboratory inputs had all been released by then. Hourly values
+and observation masks are rebuilt together from time-stamped records, five
+input representations are compared with the partition, architecture, and
 hyperparameters of the earlier study held fixed, and GRU-D and a time-aware
-attention network serve as comparators. The main contrast is repeated in a
-later admission period under an analysis plan fixed before training.
+attention network serve as comparators. The main contrasts are reanalysed in
+a later admission period, which had been examined before (see Protocol).
 
 > In the code and comments, **[15]** is the earlier study whose cohort and
 > model are reused: I. Irawan, S. Nurmaini, R. Passarella, and J. Jasmir,
@@ -24,6 +27,11 @@ later admission period under an analysis plan fixed before training.
 > Intelligent Engineering and Systems*, Vol. 19, No. 11, pp. 745-766, 2026,
 > doi: 10.22266/ijies2026.1130.39. Its code is at
 > <https://github.com/IrawanIren/sepsis-mortality-24h>.
+
+> In the code, the **landmark** (as in `LANDMARK_ELIGIBLE`) is the end of
+> hour 23, where the observation window closes, 23 to 24 hours after ICU
+> admission; the paper calls it the end of hour 23. The **prediction time**
+> is 2 hours later (Cell 17d).
 
 ## Data
 
@@ -50,10 +58,11 @@ paper can be shared with credentialed MIMIC-IV users on request.
 │   └── metrics.py                  Metrics of [15]
 ├── sql/                            Extraction queries (MySQL, as in [15])
 │   ├── icustay_detail.sql          ICU stays
-│   ├── sepsis3_timing.sql          Sepsis-3 times, landmark eligibility, period
+│   ├── sepsis3_timing.sql          Sepsis-3 times, eligibility, period
 │   ├── vitalsign_records.sql       Vital signs and bedside glucose
 │   ├── lab_records.sql             Laboratory results
 │   ├── lactate_records.sql         Lactate
+│   ├── lab_release_times.sql       Release times of laboratory results (Cell 17b)
 │   ├── urine_output_records.sql    Urine output
 │   ├── hourly_sofa_records.sql     Hourly SOFA windows (static inputs)
 │   └── ventilation_records.sql     Ventilation episodes (static input)
@@ -121,9 +130,11 @@ All files go into one folder, `BASE` (in Colab, a folder on Google Drive).
    | `urine_output_records.sql` | `urine_output.csv` |
    | `hourly_sofa_records.sql` | `hourly_sofa.csv` (or the whole hourly table as `sofa_score.csv`) |
    | `ventilation_records.sql` | `ventilation.csv` |
+   | `lab_release_times.sql` | `labevents.csv` (or `labevents.csv` of MIMIC-IV itself) |
 
    The extracts may cover the whole database: the notebook keeps the stays
-   of the cohort and hours 0 to 23 itself.
+   of the cohort and hours 0 to 23 itself. Cell 17b reads `labevents.csv` in
+   chunks; set `PATH_LABEVENTS` there if the file lies elsewhere.
 
 4. **Code.** Cell 2 copies the modules of `src/` from this repository to
    `BASE/src`, so that every run uses the published code, and adds any file of
@@ -141,11 +152,11 @@ session that stops resumes where it left off.
 | 1 | Session setup, paths, and seeds (42, 1, 2) |
 | 2 | Copies the modules and any missing configuration file from this repository |
 | 3 | Loads the modules, the inputs of [15], and the ICU stays |
-| 4 | Index stay of each patient and eligibility at the 24-hour landmark, which defines the analysis cohort |
+| 4 | Index stay of each patient and eligibility at the end of hour 23, which defines the training cohort |
 | 5 | Rebuilds the hourly values and masks from the time-stamped records and writes the training table (once) |
 | 6 | Reconciliation with the cohort table of [15] |
 | 7 | Derived channels and the cutoff test |
-| 7b | Static inputs as of the landmark |
+| 7b | Static inputs as of the end of hour 23 |
 | 8 | Partitions of the eligible patients and the internal early-stopping splits |
 | 9 | Audits: winsorisation, static inputs, and the timing of every predictor |
 | 10 | Optional: confirms that the environment reproduces the training of [15] |
@@ -156,6 +167,9 @@ session that stops resumes where it left off.
 | 15 | Earlier inputs |
 | 16 | Temporal validation: writes the second analysis plan (or uses the one in `config/`) and prints its SHA-256 before any temporal model is trained |
 | 17 | Temporal validation runs |
+| 17b | Release time of every laboratory result used, from `labevents` (check only) |
+| 17c | Delay of the prediction: results still unreleased and patients evaluable for delays of 0 to 12 hours (check only) |
+| 17d | Patients evaluated at the prediction time, 2 hours after the end of hour 23; Cells 18 to 22 then evaluate only these patients and write to the folders ending in `_rev3` |
 | 18 | Performance with intervals |
 | 19 | Paired comparisons and bounded differences |
 | 19b | Exploratory, outside the plan: the later period against values alone (R1) |
@@ -164,21 +178,28 @@ session that stops resumes where it left off.
 | 22 | Figures |
 | 23 | Exports aggregate results and the code (no patient-level files) |
 
+Cells 17b to 17d come after the training cells. Cell 17d sets the patients
+evaluated by Cells 18 to 22, so Cell 5b and the training cells (8 to 17) must
+not be run after it in the same session. The models are not retrained for the
+third revision: the training cells skip every finished run, and Cells 18 to 22
+read the saved predictions.
+
 ## Protocol
 
 * **Cohort, outcome, and partition.** Of the 19,902 patients of [15], the
-  analysis keeps those eligible at the 24-hour landmark (Cell 4): the
-  antibiotic, the culture, and SOFA >= 2 had all occurred by the landmark, and
-  the patient was alive and still in intensive care. The outcome is death
-  within 30 days of ICU admission. Every eligible patient keeps the partition
-  of [15], its held-out test set or one of its five folds; the other patients
-  are neither trained on nor evaluated.
-* **Static inputs** must be available at the landmark (Cell 7b). The Charlson
+  models are trained on those eligible at the end of hour 23 (Cell 4): the
+  antibiotic, the culture, and SOFA >= 2 had all occurred by then, and the
+  patient was alive and still in intensive care. The outcome is death within
+  30 days of ICU admission. Every eligible patient keeps the partition of
+  [15], its held-out test set or one of its five folds; the other patients are
+  neither trained on nor evaluated.
+* **Static inputs** come from records made by the end of hour 23
+  (Cell 7b). The Charlson
   comorbidity index, whose codes are assigned at hospital discharge, and the
   SOFA score at Sepsis-3 onset are not used. Invasive ventilation, the
   first-day SOFA score and its six components, the minimum Glasgow Coma Scale,
   and vasopressor use are recomputed from records and hourly windows that end
-  at or before the landmark, with the definition that best reproduces the
+  at or before the end of hour 23, with the definition that best reproduces the
   values of [15] under its own time rule. Every model receives the same 22
   static inputs.
 * **Inputs.** Each record is assigned to a clock hour counted from the clock
@@ -187,9 +208,23 @@ session that stops resumes where it left off.
   at least one. Values are carried forward; nothing is filled backward, and
   hours before the first measurement take the median of the training
   patients. The cutoff test checks that no channel depends on later hours.
-* **Prediction time.** One landmark at the end of hour 23. Training uses
-  six-hour windows with a stride of one hour; each patient is scored once, on
-  hours 18 to 23.
+* **Prediction time.** The observation window closes at the end of hour 23.
+  Each patient is scored once, on hours 18 to 23, and the prediction is
+  issued 2 hours later, 25 to 26 hours after ICU admission, once the
+  laboratory results of the window have been released. Of the delays examined,
+  0 to 12 hours (Cell 17c), 2 hours left the most patients evaluable; it was
+  chosen from the release times and the counts of patients alone, before any
+  prediction was evaluated. Training uses six-hour windows with a stride of
+  one hour.
+* **Release times and evaluated patients.** The release time of each
+  laboratory result used, those behind the SOFA score included, is the
+  `storetime` of the same result in `labevents` (Cell 17b). A patient eligible
+  at the end of hour 23 is evaluated when every such result had been released
+  by the prediction time, the patient was alive and still in intensive care
+  then, and the culture behind Sepsis-3 is known to precede the end of hour 23,
+  a culture recorded with a date only counting at the end of that date
+  (Cell 17d). Training uses every eligible patient; only the evaluation is
+  restricted.
 * **Early stopping** monitors the AUROC of an internal 15% of the training
   patients, stratified by outcome (`random_state` 100 + k for fold k, and 7 for
   the test and temporal protocols), with patience 4 and at most 40 epochs; the
@@ -221,7 +256,11 @@ session that stops resumes where it left off.
   before any model of the second revision was trained. The copy in `config/`
   is identical and is read by Cell 16. Cell 19b compares the alternatives with
   values alone (R1) in the later period; these contrasts are not in the plan
-  and are reported as exploratory.
+  and are reported as exploratory. In the third revision, the saved
+  predictions of these models are evaluated again, in the patients evaluable
+  at the prediction time, a restriction that neither plan specified; the
+  temporal results are therefore a reanalysis of a period examined twice
+  before, not a confirmatory validation.
 * **First plan.** In the first revision, all 19,902 patients with the static
   inputs of [15] were evaluated under `plan/analysis_plan_temporal.json`. That
   plan was written on 17 November 2026 at 00:47:18 UTC, when its SHA-256 was
@@ -236,16 +275,24 @@ same partitions, so all comparisons rest on one training procedure.
 
 ## Outputs
 
-The notebook writes `results_paperA_rev2/`, `tables_paperA_rev2/`, and
-`figures_paperA_rev2/` in `BASE`. The training table, caches, and predictions
-contain patient-level data and stay in `BASE`; Cell 23 exports aggregate files
-only. Aggregate result tables and figures will be added to this repository
-upon publication.
+The notebook writes `results_paperA_rev2/` (run log and predictions, unchanged
+in the third revision) and `tables_paperA_rev2/` (tables written before Cell
+17b) in `BASE`, and from Cell 17b on `tables_paperA_rev3/` and
+`figures_paperA_rev3/`. The training table, caches, predictions, and
+`labevents.csv` contain patient-level data and stay in `BASE`; Cell 23 exports
+aggregate files only. Aggregate result tables and figures will be added to
+this repository upon publication.
 
 ## Versions
 
-* **Second revision** (this version): eligible patients only, static inputs
-  as of the landmark, and the second temporal plan.
+* **Third revision** (this version): release times of the laboratory
+  results, predictions issued 2 hours after the end of hour 23, and evaluation
+  in the patients evaluable then; the models and predictions of the second
+  revision are unchanged.
+* **Second revision**: commit
+  [3cd68b1](https://github.com/IrawanIren/sepsis-measurement-irregularity/commit/3cd68b1),
+  with eligible patients only, static inputs as of the end of hour 23, and the
+  second temporal plan.
 * **First revision**: commit
   [f68f489](https://github.com/IrawanIren/sepsis-measurement-irregularity/commit/f68f489),
   with all 19,902 patients of [15] and the static inputs of [15].
